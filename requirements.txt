@@ -1,0 +1,11 @@
+torch>=2.0.0
+numpy>=1.26.0
+astropy>=6.0.0
+opencv-python>=4.8.0
+scikit-image>=0.22.0
+pillow>=10.0.0
+matplotlib>=3.8.0
+gradio>=4.0.0
+qrcode>=7.4
+fastapi>=0.110.0
+uvicorn>=0.29.0

@@ -1,0 +1,27 @@
+{
+  "m33_40frame_benchmark": {
+    "psnr_before_db": 18.081,
+    "psnr_after_db": 18.359,
+    "psnr_gain_db": 0.279,
+    "ssim_before": 0.2056,
+    "ssim_after": 0.2319,
+    "residual_signal_correlation": 0.0392,
+    "stars_before": 17,
+    "stars_after": 26,
+    "star_flux_conservation_ratio": 1.0693,
+    "hallucinated_stars_not_in_40frame_stack": 1
+  },
+  "blank_sky_hallucination_test": {
+    "input_noise_std": 0.03498,
+    "output_noise_std": 0.02234,
+    "noise_reduction_pct": 36.13,
+    "mean_shift": 0.006637,
+    "false_stars_invented": 0
+  },
+  "satellite_trail_test": {
+    "trails_detected": 1,
+    "mask_iou": 0.413,
+    "psnr_with_trail_db": 34.54,
+    "psnr_after_removal_db": 40.77
+  }
+}

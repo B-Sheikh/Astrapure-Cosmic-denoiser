@@ -1,0 +1,36 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Large training cache (>100MB GitHub limit)
+astro_ai/models/train_v2_cache.npz
+
+# Raw Cosmothon 2026 FITS dataset folders (too large for GitHub)
+Calibration_frames/
+Cocoon/
+Cresent_Nebula/
+Dumbbell/
+Eagle_Nebula/
+Helix/
+Iris/
+Lagoon/
+M101/
+M12/
+M13/
+M27_Dumbbell/
+M28/
+M31/
+M33/
+M5/
+M51/
+M63_Sunflower/
+M71/
+M82/
+NGC6823/
+Pacman/
+Traingulum/
+Trifid/
+Wizard_Nebula/
