@@ -1,129 +1,119 @@
-# AstroPure AI — Cosmothon 2026 Astrophotography Calibration & Cleanup Tool
+# AstroPure AI
 
-**AstroPure AI** is a beginner-friendly, physics-informed AI tool that automatically calibrates, cleans, and enhances night-sky photos from **any camera** — cooled astro cameras (FITS/FIT), DSLRs/mirrorless cameras (TIFF/PNG/JPEG), small telescopes, or **smartphones**.
+**Physics-informed astrophotography calibration and cleanup for telescope, DSLR, and smartphone images.** AstroPure combines traditional image calibration with focused, self-supervised models. It makes the cleanup steps visible so users can compare the input, output, and removed residual.
 
----
+## Why AstroPure stands out
 
-## 1. Before-and-After Results
+- **Works with and without calibration frames.** Apply dark, bias, and flat frames when available, or use blind self-calibration for consumer-camera photos.
+- **Uses a hybrid, measurement-first pipeline.** Sensor correction and background estimation use explicit image-processing methods; neural networks focus on denoising and trail-candidate detection.
+- **Protects astronomical detail.** Star-core protection, residual-only denoising, and geometric verification before trail repair reduce the risk of altering stars and compact objects.
+- **Supports single images and multi-frame workflows.** Align and sigma-clip multiple FITS frames to reject outliers before cleanup.
+- **Makes changes inspectable.** Before/after comparison, a magnified residual view, and a processing report help users review the result.
+- **Includes a sky exploration view.** Search for objects or coordinates and inspect archival survey imagery in the interactive sky map.
 
-Generated on held-out targets from the Cosmothon 2026 dataset (`M33`, `Lagoon`, `M27_Dumbbell`, `M82`):
+These safeguards reduce artifact risk; they do not guarantee that every output is artifact-free. Review results before using them for scientific measurement.
 
-- **FITS + Master Calibration (M33)**: [showcase_m33_fits.png](astro_ai/outputs/showcase_m33_fits.png)
-- **FITS + Master Calibration (Lagoon Nebula)**: [showcase_lagoon_fits.png](astro_ai/outputs/showcase_lagoon_fits.png)
-- **Smartphone Night Photo (No Master Frames — Blind Self-Calibration)**: [showcase_phone_night.png](astro_ai/outputs/showcase_phone_night.png)
-- **Satellite Trail Detection & Removal (M82)**: [showcase_satellite_trail.png](astro_ai/outputs/showcase_satellite_trail.png)
+## Demo results
 
----
+Showcase images are included in [`astro_ai/outputs`](astro_ai/outputs):
 
-## What Makes the Method Distinct
+| Example | Result |
+| --- | --- |
+| M33, FITS with master calibration | [View showcase](astro_ai/outputs/showcase_m33_fits.png) |
+| Lagoon Nebula, FITS calibration and cleanup | [View showcase](astro_ai/outputs/showcase_lagoon_fits.png) |
+| Smartphone night photo without master frames | [View showcase](astro_ai/outputs/showcase_phone_night.png) |
+| M82 satellite-trail cleanup | [View showcase](astro_ai/outputs/showcase_satellite_trail.png) |
 
-AstroPure uses a **measurement-first, camera-aware workflow**. Deterministic calibration and robust background estimation address sensor and sky effects, while learned models handle denoising and trail candidate detection. This hybrid approach aims to keep cleanup conservative and inspectable across calibrated telescope frames and consumer-camera photos.
+## How the method works
 
-- **Two calibration paths:** use compatible dark, flat, and bias frames when available; otherwise linearize consumer sRGB input and estimate isolated defects and radial vignetting from the image.
-- **Explicit sky model:** estimate a smooth background surface from a robust low-quantile grid with outlier rejection, limiting the influence of bright objects.
-- **Constrained learned cleanup:** the denoiser predicts a noise residual, protects likely star cores, and blends its result with the input at the selected strength. It is not a generative model that synthesizes replacement stars or nebulae.
-- **Geometric trail gate:** segmentation proposes trail pixels, then connected components must pass size and elongation checks before inpainting.
-- **Reviewable output:** aligned frames can be sigma-clipped and stacked, and before/after plus magnified residual views expose the changes.
+1. **Load and normalize** FITS, FIT, PNG, JPEG, or TIFF inputs.
+2. **Calibrate the image.** If compatible master frames are provided, apply dark, bias, and flat corrections. Otherwise, the blind path linearizes sRGB input, repairs isolated hot or cold pixels, and estimates radial vignetting.
+3. **Estimate the sky background.** A robust grid and outlier rejection feed a smooth polynomial surface model for gradient correction.
+4. **Optionally align and stack frames.** Multi-frame inputs are registered and combined with sigma-clipping to limit transient outliers.
+5. **Detect and repair trails.** TrailSegNet proposes candidate regions. Connected components must meet size and elongation thresholds before inpainting and local-noise matching.
+6. **Denoise conservatively.** AstroN2NNet estimates a noise residual. Star-core masks reduce denoising around likely stars, and the selected strength controls the blend with the input.
+7. **Present inspectable outputs.** Review before/after images, the residual view, processing report, then export PNG or 16-bit TIFF.
 
-These are design choices intended to reduce artifacts, not a guarantee that every output is artifact-free. See the verification section for the tests and their scope.
-## 2. How the Model & Method Work
+### Anti-hallucination safeguards
 
-AstroPure AI combines **exact sensor physics** with **self-supervised deep learning** so every step is transparent and reversible:
+AstroPure uses safeguards intended to reduce invented structure and protect real sky detail:
 
-1. **Universal Camera & Calibration Engine** ([`astro_ai/calibration.py`](astro_ai/calibration.py), [`astro_ai/io_utils.py`](astro_ai/io_utils.py)):
-   - **With Master Frames (FITS/Astro Camera)**: Performs pedestal-safe dark subtraction, bias-corrected flat-field division $I_{\text{cal}} = (I_{\text{light}} - I_{\text{dark}}) / \text{norm}(I_{\text{flat}} - I_{\text{bias}})$, isolated hot-pixel repair, and `RGGB` Bayer debayering.
-   - **Without Master Frames (Phone / DSLR / Uncalibrated)**: Automatically switches to **Blind Self-Calibration** — converting sRGB to linear light, repairing isolated hot/cold sensor pixels, and fitting a robust IRLS radial illumination model to correct lens vignetting.
-2. **Sky Background Glow & Light Pollution Removal** ([`astro_ai/background.py`](astro_ai/background.py)):
-   - Samples a 24×24 sky grid using low quantiles and iteratively rejects nebula/galaxy/star outliers (IRLS), fitting a smooth 2D degree-3 polynomial sky surface per RGB channel to remove moon glow and light-pollution gradients without subtracting extended nebulae.
-3. **AI Satellite & Aircraft Trail Removal (`TrailSegNet`)** ([`astro_ai/models_arch.py`](astro_ai/models_arch.py)):
-   - A U-Net segmentation model trained on real Cosmothon starfields with physically synthesized trails.
-   - Every detected component must pass an **elongation/linearity check** ($\sqrt{\lambda_{\max}/\lambda_{\min}} \ge 4.5$) before 16-bit Telea directional inpainting + local sky-noise texture matching, ensuring round stars and galaxies are never touched.
-4. **Self-Supervised AI Denoising (`AstroN2NNet`)** ([`astro_ai/models_arch.py`](astro_ai/models_arch.py), [`astro_ai/train.py`](astro_ai/train.py)):
-   - A compact Residual U-Net trained via **Neighbor2Neighbor** self-supervised learning on 13 real Cosmothon targets + **Noise2Noise** phone/DSLR noise augmentation.
-   - Predicts only the **noise residual** ($\hat{x} = y - f_\theta(y)$) with a **zero-mean residual regularizer** and a **star-core PSF protection mask** so star peaks and photometry remain intact.
-5. **Multi-Frame Stacking**: When multiple FITS subframes are provided, AstroPure AI aligns them via phase correlation and performs a 2.5-$\sigma$ clipped mean stack before AI cleanup.
+- **Residual prediction:** the denoiser estimates a noise residual that is subtracted from the input rather than generating a new image.
+- **Zero-mean residual regularization:** the training objective discourages global brightness or color drift.
+- **Star-core protection:** a mask around likely bright, sharp stars reduces denoising strength to help preserve peaks and photometry.
+- **Background peak guard:** the output limits amplification of upward noise fluctuations outside protected star cores.
+- **Trail geometry gate:** candidate trails must pass size and elongation checks before the repair step can modify them.
+- **Residual inspection:** the app exposes a magnified view of the changes for human review.
 
----
+These measures are not a formal proof against hallucination. They reduce specific risks and are evaluated by the tests below.
 
-## 3. Anti-Hallucination Safeguards and Verification
+## Verification results
 
-AstroPure includes safeguards to reduce the chance that cleanup invents point-like features or removes real astronomical structure. They cannot guarantee that every output is artifact-free; results depend on the input, model, and settings.
+Run `python -m astro_ai.verify`. The script writes [`astro_ai/outputs/verification_report.json`](astro_ai/outputs/verification_report.json).
 
-### Safeguards in the processing path
+| Test | Checked result |
+| --- | --- |
+| M33 single frame compared with a 40-frame reference stack | PSNR: 18.081 to 18.359 dB (+0.279 dB); SSIM: 0.2056 to 0.2319; detected stars: 17 to 26; star-flux conservation ratio: 1.0693 |
+| Blank synthetic Gaussian sky, zero injected stars | 0 false stars detected; noise standard deviation reduced by 36.13%; mean shift 0.006637 |
+| Synthetic trail removal on a held-out M82 crop | 1 trail detected; mask IoU 0.413; PSNR: 34.54 to 40.77 dB (+6.23 dB) |
+| M33 new-star comparison against the reference stack | 1 detected output star did not match a star in the 40-frame reference under the implemented matching thresholds |
 
-1. **Residual denoising:** `AstroN2NNet` predicts a noise residual that is subtracted from the input. Training includes a zero-mean residual penalty intended to discourage global brightness or color drift.
-2. **Star-core protection:** a mask derived from bright, sharp input peaks reduces denoising strength around likely star cores. A background peak guard also limits amplification of upward fluctuations outside protected cores.
-3. **Trail verification before repair:** `TrailSegNet` produces candidates, but only sufficiently large and elongated connected components (elongation ratio at least 4.5) reach inpainting. This helps avoid treating compact stars and galaxies as trails.
-4. **User-visible residual:** the app includes a magnified residual view so users can inspect changes. The view aids review but does not prove that no detail was removed or invented.
+The values above describe these specific test inputs, configurations, and detection thresholds. They do not establish universal performance or guarantee scientific validity for other images. The blank-sky test is synthetic. The trail test adds a synthetic trail to a held-out crop.
 
-### Verification suite
-
-Run `python -m astro_ai.verify` (results are saved in [`astro_ai/outputs/verification_report.json`](astro_ai/outputs/verification_report.json)). The reported values apply to the specific tested inputs and settings; they are not universal guarantees.
-## 3. How We Checked It Does Not Invent Detail (Non-Hallucination Verification)
-
-Run `python -m astro_ai.verify` (results saved in [`astro_ai/outputs/verification_report.json`](astro_ai/outputs/verification_report.json)):
-
-1. **Held-Out 40-Frame Ground-Truth Stack Benchmark (`M33` vs `r_M33_stacked.fit`)**:
-   - **Real faint stars uncovered**: `17` → `26` (9 faint stars recovered; `1` border/noise peak vs 40-frame stack)
-   - **Star flux conservation ratio**: **`1.0693`**
-   - **PSNR / SSIM**: `18.081 dB` → `18.359 dB` (`+0.279 dB`), SSIM `0.2056` → `0.2319`
-   - **Residual-to-Signal Gradient Correlation**: **`0.0392`** (low correlation in this benchmark; this alone does not prove all removed structure is noise)
-2. **Pure-Noise Blank-Sky Test**:
-   - Feeding pure Gaussian sky noise (`std = 0.03498`, zero stars) produces **`0` false stars**, `0.0066` mean shift, and **`36.13%`** noise reduction.
-3. **Satellite Trail Removal Test (Held-Out `M82`)**:
-   - Detected **`1 / 1`** trail (`IoU = 0.413`), recovering PSNR from **`34.54 dB` → `40.77 dB`** (`+6.23 dB`).
-4. **Visual transparency**: The app provides a magnified residual view ("What Was Removed") for user inspection. It helps review changes but cannot establish that no detail was removed or invented.
-
----
-
-
----
-
-## 4. Architecture
+## Architecture
 
 ```mermaid
 flowchart LR
-    U[User: browser or phone] --> UI[Gradio web interface]
-    U --> CLI[Command-line interface]
-    UI --> IN[Image loading and format normalization]
-    CLI --> IN
-    IN --> CAL{Calibration frames available?}
-    CAL -->|Yes| MASTER[Dark, bias, and flat calibration]
-    CAL -->|No| BLIND[Blind self-calibration and vignetting estimate]
-    MASTER --> BG[Robust sky-background estimation]
+    U[User] --> WEB[Gradio web app]
+    U --> CLI[Command-line tool]
+    WEB --> LOAD[Load and normalize image]
+    CLI --> LOAD
+    LOAD --> CAL{Compatible master frames?}
+    CAL -->|Yes| MAST[Dark, bias, and flat calibration]
+    CAL -->|No| BLIND[Blind calibration and vignetting estimate]
+    MAST --> BG[Robust sky-background model]
     BLIND --> BG
-    BG --> STACK{Multiple frames?}
-    STACK -->|Yes| ALIGN[Align frames and sigma-clipped stack]
-    STACK -->|No| TRAIL
-    ALIGN --> TRAIL[TrailSegNet candidates plus geometric verification]
-    TRAIL --> REPAIR[Repair verified trail regions]
+    BG --> MULTI{Multiple frames?}
+    MULTI -->|Yes| STACK[Align and sigma-clip stack]
+    MULTI -->|No| TRAIL
+    STACK --> TRAIL[TrailSegNet candidates]
+    TRAIL --> GATE[Geometric size and elongation checks]
+    GATE --> REPAIR[Repair verified trail regions]
     REPAIR --> DENOISE[Residual denoising with star-core protection]
-    DENOISE --> REVIEW[Before/after, residual view, processing report]
-    REVIEW --> OUT[PNG or 16-bit TIFF export]
-    REVIEW --> SKY[Interactive sky map]
+    DENOISE --> REVIEW[Before/after, residual, processing report]
+    REVIEW --> EXPORT[PNG or 16-bit TIFF]
+    REVIEW -. separate exploration feature .-> SKY[Interactive sky map]
 ```
 
-The sky map is a separate exploration feature, not a step in image cleanup.
+The sky map is a separate exploration feature and is not part of the image-cleanup pipeline.
 
----`r`n## 5. How to Use It
+## Run the web app
 
-### Option A: Beginner-Friendly Web App (Gradio)
 ```bash
 python app.py
 ```
-Open `http://127.0.0.1:7860` in your browser:
-1. Upload one or more night-sky photos (`.fits`, `.fit`, `.png`, `.jpg`, `.tiff`) — or pick a built-in Cosmothon sample.
-2. Click **Clean & Calibrate Photo**.
-3. Inspect the interactive **Before/After Slider**, **What Was Removed** tab, and **Non-Hallucination Report**, then download your 8-bit PNG or 16-bit TIFF.
 
-### Option B: Command-Line Interface (CLI)
+Open <http://127.0.0.1:7860>, then upload an image or choose a sample. Adjust cleanup settings, select **Enhance my image**, and review the comparison, residual view, and processing report before downloading.
+
+## Run the command-line tool
+
 ```bash
-# Single FITS frame (auto-uses Calibration_frames/)
+# Single FITS frame
 python astro_clean.py --input M33/2026-07-02_03-57-26__-10.10_60.00s_0000.fits --output m33_clean.png
 
-# Smartphone night photo (no calibration frames needed)
+# Smartphone image without master calibration frames
 python astro_clean.py --input astro_ai/samples/phone_night_sample.jpg --camera phone_photo --output phone_clean.png
 
-# Stack & clean multiple FITS subframes
+# Stack multiple FITS frames
 python astro_clean.py --input "Cocoon/*.fits" --stack --output cocoon_stack.png
 ```
+
+## Project components
+
+- `app.py` — Gradio interface and FastAPI application.
+- `astro_clean.py` — command-line processing interface.
+- `astro_ai/calibration.py` — master-frame and blind calibration.
+- `astro_ai/background.py` — sky-background estimation and correction.
+- `astro_ai/models_arch.py` — denoising, star protection, and trail detection/repair.
+- `astro_ai/pipeline.py` — end-to-end single-image and stacking workflows.
+- `astro_ai/verify.py` — quantitative verification routines.
