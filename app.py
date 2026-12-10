@@ -429,7 +429,9 @@ body,button,input,textarea,select { font-family:Arial,"Helvetica Neue",sans-seri
 
 APP_CSS += r"""
 :root { color-scheme:dark; --ink:#f5f5f7; --muted:#a1a1a6; --accent:#2997ff; --line:rgba(255,255,255,.13); }
-html,body,#root,.gradio-container { background:#000 !important; color:var(--ink) !important; }
+html,body { min-height:100%; background:#05070c !important; }
+gradio-app,#root,.gradio-container,.gradio-container .main { position:relative; z-index:1; background:transparent !important; color:var(--ink) !important; }
+#starfield-canvas { position:fixed; inset:0; z-index:0; width:100vw; height:100vh; pointer-events:none; opacity:.66; }
 body,button,input,textarea,select { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; }
 .gradio-container { width:100% !important; max-width:none !important; margin:0 !important; padding:0 clamp(22px,5vw,96px) 90px !important; box-sizing:border-box !important; }
 .gradio-container .main { width:100% !important; max-width:none !important; }
@@ -560,7 +562,55 @@ body,button,input,textarea,select { font-family:-apple-system,BlinkMacSystemFont
 
 
 APP_JS = r"""() => {
+ const ensureStarfield = () => {
+  if (document.getElementById('starfield-canvas')) return;
+  const canvas = document.createElement('canvas');
+  canvas.id = 'starfield-canvas'; canvas.setAttribute('aria-hidden', 'true');
+  document.body.prepend(canvas);
+  const context = canvas.getContext('2d', {alpha:true});
+  if (!context) return;
+  let width = 0, height = 0, stars = [], frame = 0;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const resize = () => {
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    width = window.innerWidth; height = window.innerHeight;
+    canvas.width = Math.round(width * dpr); canvas.height = Math.round(height * dpr);
+    canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
+    context.setTransform(dpr, 0, 0, dpr, 0, 0);
+    const count = Math.min(150, Math.max(48, Math.round(width * height / 11500)));
+    stars = Array.from({length:count}, () => ({
+      x:Math.random()*width, y:Math.random()*height,
+      radius:.35+Math.random()*1.05,
+      alpha:.10+Math.random()*.25,
+      phase:Math.random()*Math.PI*2,
+      speed:.00018+Math.random()*.00042,
+      tint:Math.random()<.28 ? '190,215,255' : '232,236,255'
+    }));
+    draw(performance.now(), true);
+  };
+  const draw = (time, staticFrame=false) => {
+    context.clearRect(0, 0, width, height);
+    for (const star of stars) {
+      const alpha = staticFrame ? star.alpha : star.alpha * (.58 + .42 * (0.5 + 0.5 * Math.sin(time * star.speed + star.phase)));
+      context.beginPath(); context.arc(star.x, star.y, star.radius, 0, Math.PI * 2);
+      context.fillStyle = `rgba(${star.tint},${alpha})`;
+      if (star.radius > 1.05) { context.shadowBlur = 8; context.shadowColor = `rgba(${star.tint},${alpha * .7})`; }
+      context.fill(); context.shadowBlur = 0;
+    }
+  };
+  const animate = (time) => { draw(time); frame = window.requestAnimationFrame(animate); };
+  const setMotion = () => {
+    if (frame) { window.cancelAnimationFrame(frame); frame = 0; }
+    draw(performance.now(), reducedMotion.matches);
+    if (!reducedMotion.matches) frame = window.requestAnimationFrame(animate);
+  };
+  window.addEventListener('resize', resize, {passive:true});
+  if (reducedMotion.addEventListener) reducedMotion.addEventListener('change', setMotion);
+  else reducedMotion.addListener(setMotion);
+  resize(); setMotion();
+ };
  const boot = () => {
+  ensureStarfield();
   const key = 'astropure-guide-dismissed-v2';
   const host = document.getElementById('guide-overlay-host');
   if (!host || host.dataset.guideReady) return Boolean(host);

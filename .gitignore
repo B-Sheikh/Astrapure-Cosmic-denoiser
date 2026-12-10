@@ -13,6 +13,7 @@ android_app/local.properties
 
 # Local browser review captures
 .playwright-cli/
+output/playwright/
 
 # Large training cache (>100MB GitHub limit)
 astro_ai/models/train_v2_cache.npz
