@@ -482,7 +482,7 @@ body,button,input,textarea,select { font-family:-apple-system,BlinkMacSystemFont
 #sky-map { scroll-margin-top:30px; }
 #sky-map iframe { min-height:520px; border-radius:20px !important; }
 .workflow-panel,.results-panel { border-color:rgba(255,255,255,.14) !important; border-radius:20px !important; background:#111113 !important; box-shadow:0 18px 45px rgba(0,0,0,.24) !important; }
-.workflow-panel { flex:0 0 clamp(360px,32%,460px) !important; }
+.workflow-panel { flex:0 0 clamp(380px,30%,460px) !important; }
 .results-panel { flex:1 1 0 !important; min-width:0 !important; }
 #workbench { align-items:flex-start !important; gap:24px !important; }
 #workbench > .workflow-panel,#workbench > .results-panel { min-width:0 !important; }
@@ -491,12 +491,21 @@ body,button,input,textarea,select { font-family:-apple-system,BlinkMacSystemFont
 .workflow-panel h3,.results-panel h3 { color:#f5f5f7 !important; }
 .gradio-container,.gradio-container label,.gradio-container .prose { color:#f5f5f7 !important; }
 .gradio-container .prose { font-size:15px !important; line-height:1.55 !important; }
+.results-panel .prose,.results-panel .prose p,.results-panel .prose li { color:#a1a1a6 !important; font-size:14px !important; line-height:1.65 !important; }
+.results-panel .prose strong { color:#f5f5f7 !important; }
+.results-panel .prose code { border:1px solid #3a3a3c !important; border-radius:6px !important; background:#1c1c1e !important; color:#d1d1d6 !important; }
 .workflow-panel label,.results-panel label { font-size:15px !important; }
 .workflow-panel label,.results-panel label { border-color:#3a3a3c !important; background:transparent !important; color:#f5f5f7 !important; box-shadow:none !important; }
 .workflow-panel .wrap { border-color:#3a3a3c !important; background:transparent !important; }
 .workflow-panel input,.workflow-panel textarea,.workflow-panel select,.workflow-panel button,.results-panel button { font-size:15px !important; }
 .workflow-panel input,.workflow-panel textarea,.workflow-panel select { min-height:44px; }
 .workflow-panel input[type="number"] { min-height:34px !important; height:34px !important; }
+.workflow-panel .wrap:has(input[type="range"]) .head { display:grid !important; grid-template-columns:minmax(0,1fr) minmax(116px,128px) !important; align-items:center !important; gap:8px 12px !important; }
+.workflow-panel .wrap:has(input[type="range"]) .head > label { min-width:0 !important; line-height:1.35 !important; }
+.workflow-panel .wrap:has(input[type="range"]) .tab-like-container { display:grid !important; grid-template-columns:minmax(0,1fr) 30px !important; gap:4px !important; width:100% !important; min-width:116px !important; }
+.workflow-panel .wrap:has(input[type="range"]) .tab-like-container input[type="number"] { width:100% !important; min-width:0 !important; height:36px !important; text-align:center !important; font-variant-numeric:tabular-nums; }
+.workflow-panel .wrap:has(input[type="range"]) .reset-button { width:30px !important; min-width:30px !important; height:36px !important; padding:0 !important; }
+.workflow-panel .wrap:has(input[type="range"]) .slider_input_container { display:flex !important; align-items:center !important; gap:8px !important; }
 .workflow-panel .wrap:has(input[type="checkbox"]) { min-width:0 !important; width:100% !important; }
 .workflow-panel .block:not(.hide-container),.results-panel .block:not(.hide-container) { border:1px solid #3a3a3c !important; border-radius:12px !important; background:#1c1c1e !important; }
 .workflow-panel .upload-container { border:1px dashed #55555a !important; border-radius:12px !important; background:#1c1c1e !important; color:#a1a1a6 !important; }
@@ -510,8 +519,9 @@ body,button,input,textarea,select { font-family:-apple-system,BlinkMacSystemFont
 .results-empty-state p { max-width:46ch; margin:0; color:#b7b7bc; font-size:15px; line-height:1.6; }
 .results-empty-state strong { color:#f5f5f7; }
 .result-output { min-width:0 !important; }
-.workflow-panel .cleanup-options > .form { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)) !important; gap:4px 10px !important; }
-.workflow-panel .cleanup-options .block { width:100% !important; min-height:40px !important; padding:4px 2px !important; border:0 !important; border-radius:8px !important; background:transparent !important; }
+.workflow-panel .cleanup-options,.workflow-panel .cleanup-options > .form { border:0 !important; background:transparent !important; box-shadow:none !important; }
+.workflow-panel .cleanup-options > .form { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(158px,1fr)) !important; gap:4px 12px !important; }
+.workflow-panel .cleanup-options .block { width:100% !important; min-width:0 !important; min-height:40px !important; padding:4px 2px !important; overflow:visible !important; border:0 !important; border-radius:8px !important; background:transparent !important; }
 .workflow-panel .cleanup-options label { display:flex !important; width:100% !important; min-height:34px !important; align-items:center !important; gap:9px !important; white-space:nowrap; font-size:14px !important; }
 .workflow-panel .cleanup-options input[type="checkbox"] { flex:0 0 18px; }
 .workflow-panel > *, .results-panel > * { min-width:0; }
@@ -735,16 +745,16 @@ def build_ui() -> gr.Blocks:
                     elem_classes=["results-empty-state"],
                 )
                 with gr.Column(elem_classes=["result-output"], visible=False) as result_content:
-                    slider_out = gr.ImageSlider(label="Drag the handle to compare", type="numpy", height=320)
+                    slider_out = gr.ImageSlider(label="Drag the handle to compare", type="numpy", height=460, max_height=520)
                     with gr.Tabs():
                         with gr.Tab("Compare"):
                             with gr.Row():
-                                before_out = gr.Image(label="Before", type="numpy", height=220)
-                                after_out = gr.Image(label="After", type="numpy", height=220)
+                                before_out = gr.Image(label="Before", type="numpy", height=360)
+                                after_out = gr.Image(label="After", type="numpy", height=360)
                         with gr.Tab("Inspect detail"):
                             with gr.Row():
-                                zoom_b_out = gr.Image(label="Before · 4× view", type="numpy", height=220)
-                                zoom_a_out = gr.Image(label="After · 4× view", type="numpy", height=220)
+                                zoom_b_out = gr.Image(label="Before · 4× view", type="numpy", height=360)
+                                zoom_a_out = gr.Image(label="After · 4× view", type="numpy", height=360)
                         with gr.Tab("What changed"):
                             residual_out = gr.Image(label="Denoising residual · magnified", type="numpy", height=360)
                         with gr.Tab("Sky glow"):
