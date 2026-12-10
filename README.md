@@ -15,6 +15,17 @@ Generated on held-out targets from the Cosmothon 2026 dataset (`M33`, `Lagoon`, 
 
 ---
 
+## What Makes the Method Distinct
+
+AstroPure uses a **measurement-first, camera-aware workflow**. Deterministic calibration and robust background estimation address sensor and sky effects, while learned models handle denoising and trail candidate detection. This hybrid approach aims to keep cleanup conservative and inspectable across calibrated telescope frames and consumer-camera photos.
+
+- **Two calibration paths:** use compatible dark, flat, and bias frames when available; otherwise linearize consumer sRGB input and estimate isolated defects and radial vignetting from the image.
+- **Explicit sky model:** estimate a smooth background surface from a robust low-quantile grid with outlier rejection, limiting the influence of bright objects.
+- **Constrained learned cleanup:** the denoiser predicts a noise residual, protects likely star cores, and blends its result with the input at the selected strength. It is not a generative model that synthesizes replacement stars or nebulae.
+- **Geometric trail gate:** segmentation proposes trail pixels, then connected components must pass size and elongation checks before inpainting.
+- **Reviewable output:** aligned frames can be sigma-clipped and stacked, and before/after plus magnified residual views expose the changes.
+
+These are design choices intended to reduce artifacts, not a guarantee that every output is artifact-free. See the verification section for the tests and their scope.
 ## 2. How the Model & Method Work
 
 AstroPure AI combines **exact sensor physics** with **self-supervised deep learning** so every step is transparent and reversible:
@@ -34,6 +45,20 @@ AstroPure AI combines **exact sensor physics** with **self-supervised deep learn
 
 ---
 
+## 3. Anti-Hallucination Safeguards and Verification
+
+AstroPure includes safeguards to reduce the chance that cleanup invents point-like features or removes real astronomical structure. They cannot guarantee that every output is artifact-free; results depend on the input, model, and settings.
+
+### Safeguards in the processing path
+
+1. **Residual denoising:** `AstroN2NNet` predicts a noise residual that is subtracted from the input. Training includes a zero-mean residual penalty intended to discourage global brightness or color drift.
+2. **Star-core protection:** a mask derived from bright, sharp input peaks reduces denoising strength around likely star cores. A background peak guard also limits amplification of upward fluctuations outside protected cores.
+3. **Trail verification before repair:** `TrailSegNet` produces candidates, but only sufficiently large and elongated connected components (elongation ratio at least 4.5) reach inpainting. This helps avoid treating compact stars and galaxies as trails.
+4. **User-visible residual:** the app includes a magnified residual view so users can inspect changes. The view aids review but does not prove that no detail was removed or invented.
+
+### Verification suite
+
+Run `python -m astro_ai.verify` (results are saved in [`astro_ai/outputs/verification_report.json`](astro_ai/outputs/verification_report.json)). The reported values apply to the specific tested inputs and settings; they are not universal guarantees.
 ## 3. How We Checked It Does Not Invent Detail (Non-Hallucination Verification)
 
 Run `python -m astro_ai.verify` (results saved in [`astro_ai/outputs/verification_report.json`](astro_ai/outputs/verification_report.json)):
@@ -42,16 +67,45 @@ Run `python -m astro_ai.verify` (results saved in [`astro_ai/outputs/verificatio
    - **Real faint stars uncovered**: `17` → `26` (9 faint stars recovered; `1` border/noise peak vs 40-frame stack)
    - **Star flux conservation ratio**: **`1.0693`**
    - **PSNR / SSIM**: `18.081 dB` → `18.359 dB` (`+0.279 dB`), SSIM `0.2056` → `0.2319`
-   - **Residual-to-Signal Gradient Correlation**: **`0.0392`** (confirming the removed residual is uncorrelated noise, not astronomical structure)
+   - **Residual-to-Signal Gradient Correlation**: **`0.0392`** (low correlation in this benchmark; this alone does not prove all removed structure is noise)
 2. **Pure-Noise Blank-Sky Test**:
    - Feeding pure Gaussian sky noise (`std = 0.03498`, zero stars) produces **`0` false stars**, `0.0066` mean shift, and **`36.13%`** noise reduction.
 3. **Satellite Trail Removal Test (Held-Out `M82`)**:
    - Detected **`1 / 1`** trail (`IoU = 0.413`), recovering PSNR from **`34.54 dB` → `40.77 dB`** (`+6.23 dB`).
-4. **Visual Transparency**: Every run outputs a **6× Magnified Residual Map** ("What Was Removed") so users can directly verify no stars or nebula filaments were removed or invented.
+4. **Visual transparency**: The app provides a magnified residual view ("What Was Removed") for user inspection. It helps review changes but cannot establish that no detail was removed or invented.
 
 ---
 
-## 4. How to Use It
+
+---
+
+## 4. Architecture
+
+```mermaid
+flowchart LR
+    U[User: browser or phone] --> UI[Gradio web interface]
+    U --> CLI[Command-line interface]
+    UI --> IN[Image loading and format normalization]
+    CLI --> IN
+    IN --> CAL{Calibration frames available?}
+    CAL -->|Yes| MASTER[Dark, bias, and flat calibration]
+    CAL -->|No| BLIND[Blind self-calibration and vignetting estimate]
+    MASTER --> BG[Robust sky-background estimation]
+    BLIND --> BG
+    BG --> STACK{Multiple frames?}
+    STACK -->|Yes| ALIGN[Align frames and sigma-clipped stack]
+    STACK -->|No| TRAIL
+    ALIGN --> TRAIL[TrailSegNet candidates plus geometric verification]
+    TRAIL --> REPAIR[Repair verified trail regions]
+    REPAIR --> DENOISE[Residual denoising with star-core protection]
+    DENOISE --> REVIEW[Before/after, residual view, processing report]
+    REVIEW --> OUT[PNG or 16-bit TIFF export]
+    REVIEW --> SKY[Interactive sky map]
+```
+
+The sky map is a separate exploration feature, not a step in image cleanup.
+
+---`r`n## 5. How to Use It
 
 ### Option A: Beginner-Friendly Web App (Gradio)
 ```bash
