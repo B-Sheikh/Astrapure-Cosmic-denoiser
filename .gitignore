@@ -5,6 +5,15 @@ __pycache__/
 .venv/
 venv/
 
+# Android build and machine-local files
+android_app/.gradle/
+android_app/.kotlin/
+android_app/**/build/
+android_app/local.properties
+
+# Local browser review captures
+.playwright-cli/
+
 # Large training cache (>100MB GitHub limit)
 astro_ai/models/train_v2_cache.npz
 

@@ -19,6 +19,7 @@ import tempfile
 import time
 import uuid
 from typing import List, Optional, Tuple
+from urllib.parse import urlencode
 
 import cv2
 import gradio as gr
@@ -27,6 +28,9 @@ import qrcode
 import uvicorn
 from fastapi import FastAPI, File, Query, UploadFile
 from fastapi.responses import HTMLResponse
+
+
+GRADIO_MAJOR_VERSION = int(gr.__version__.split(".", 1)[0])
 
 from astro_ai.io_utils import save_image
 from astro_ai.pipeline import AstroCleanPipeline
@@ -110,7 +114,7 @@ def _estimate_bortle(grad_strength: float, snr_before: float, snr_after: float) 
     else:
         raw_bortle = "Bortle 3–4 (Rural / Dark Sky)"
     gain = max(0.0, snr_after - snr_before)
-    return f"{raw_bortle} → Cleaned (+{gain:.1f} SNR)"
+    return f"{raw_bortle} · estimated from image gradient (+{gain:.1f} SNR after processing)"
 
 
 def _solve_astrometry_net(image_path: str, api_key: str, timeout_s: int = 45) -> Optional[Tuple[float, float, float]]:
@@ -164,39 +168,15 @@ def _solve_astrometry_net(image_path: str, api_key: str, timeout_s: int = 45) ->
 
 
 def _build_aladin_html(target_str: str, fov_deg: float = 1.8, survey: str = "CDS/P/DSS2/color") -> str:
-    """Embed interactive Aladin Lite v3 3D Sky Survey viewer via sandboxed iframe srcdoc."""
-    safe_target = html.escape(target_str.strip() or "M33", quote=True)
-    safe_survey = html.escape(survey, quote=True)
-    inner = f"""<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <link rel="stylesheet" href="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.css" />
-  <style>html, body, #aladin-div {{ margin:0; padding:0; width:100%; height:100%; background:#050814; }}</style>
-</head>
-<body>
-  <div id="aladin-div"></div>
-  <script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js"></script>
-  <script>
-    A.init.then(() => {{
-      A.aladin('#aladin-div', {{
-        survey: '{safe_survey}',
-        target: '{safe_target}',
-        fov: {float(fov_deg):.3f},
-        projection: 'SIN',
-        showReticle: true,
-        showZoomControl: true,
-        showFullscreenControl: true
-      }});
-    }});
-  </script>
-</body>
-</html>"""
-    escaped_doc = html.escape(inner, quote=True)
+    """Embed a standalone Aladin page served by FastAPI rather than inline srcdoc scripts."""
+    params = urlencode({"target": target_str.strip() or "M33", "survey": survey, "fov": f"{float(fov_deg):.3f}"})
+    src = html.escape(f"/sky-view?{params}", quote=True)
     return (
-        f'<iframe srcdoc="{escaped_doc}" '
-        'style="width:100%; height:520px; border:1px solid #2b3556; border-radius:12px; background:#050814;" '
-        'allowfullscreen></iframe>'
+        f'<iframe src="{src}" title="Interactive Aladin sky survey" loading="lazy" '
+        'referrerpolicy="strict-origin-when-cross-origin" '
+        'sandbox="allow-scripts allow-same-origin allow-forms allow-popups" allowfullscreen '
+        'style="width:100%;height:560px;border:1px solid #293554;border-radius:18px;background:#080e1c;">'
+        '</iframe>'
     )
 
 
@@ -313,7 +293,7 @@ def run_ui(
 
     report_md = f"""### Processing & Non-Hallucination Report
 - **Target / Camera**: `{obj_name}` | `{res.camera_profile}` ({len(paths)} frame(s))
-- **Sky Quality**: {bortle_str}
+- **Approximate sky-glow category**: {bortle_str}
 - **3D Sky View Center**: `{sky_target}` ({sky_source})
 - **Calibration Mode**: `{res.cal_report.mode}` (Dark: `{res.cal_report.dark_applied}`, Flat: `{res.cal_report.flat_applied}`, Bias: `{res.cal_report.bias_applied}`)
 - **Hot Pixels Repaired**: `{res.cal_report.hot_pixels_fixed}` isolated sensor spikes
@@ -321,7 +301,7 @@ def run_ui(
 - **Sky Glow Gradient Removed**: `{res.bg_report.gradient_strength:.4f}`
 - **Satellite / Plane Trails Removed**: `{res.trails_removed}`
 - **Sky Signal-to-Noise Ratio (SNR)**: `{res.snr_before:.1f}` → `{res.snr_after:.1f}` (**+{max(0.0, res.snr_after - res.snr_before):.1f}**)
-- **Hallucination Guard**: Star cores protected via PSF mask; residual map shows only uncorrelated noise & verified linear trails.
+- **Processing note**: Star cores are protected during denoising; the residual view shows denoising changes.
 """
     return (
         (before_u8, after_u8),
@@ -337,6 +317,11 @@ def run_ui(
         png_path,
         tiff_path,
     )
+
+
+def run_ui_show_results(*args):
+    result_values = run_ui(*args)
+    return (*result_values, gr.update(visible=True), gr.update(visible=False))
 
 
 SAMPLE_CHOICES = [
@@ -358,95 +343,434 @@ SURVEY_CHOICES = [
 ]
 
 
+APP_CSS = r"""
+:root { color-scheme:light; --ink:#1c1d20; --muted:#73757a; --accent:#0082f3; --line:rgba(28,29,32,.15); }
+html,body,#root,.gradio-container { background:#fff !important; color:var(--ink) !important; }
+body,button,input,textarea,select { font-family:Arial,"Helvetica Neue",sans-serif !important; }
+.gradio-container { max-width:1480px !important; padding:0 clamp(16px,4vw,64px) 80px !important; }
+.reference-nav { display:flex; align-items:center; gap:12px; min-height:74px; border-bottom:1px solid var(--line); }
+.reference-nav .brand-icon { display:grid; place-items:center; width:28px; height:28px; border:1px solid var(--ink); border-radius:50%; font-size:14px; }
+.reference-nav .brand-name { font-size:15px; font-weight:700; letter-spacing:-.03em; }
+.reference-nav .nav-note { margin-left:5px; color:#86878b; font-size:12px; }
+.reference-nav .nav-links { display:flex; align-items:center; gap:25px; margin-left:auto; color:#55575b; font-size:13px; }
+.reference-nav a { text-decoration:none; }
+.reference-nav a:hover,.reference-nav button:hover { color:var(--accent); }
+.reference-nav button { padding:0; border:0; color:#55575b; background:transparent; cursor:pointer; font:inherit; }
+.editorial-hero { min-height:min(690px,78vh); display:flex; flex-direction:column; justify-content:space-between; padding:62px 0 42px; }
+.hero-kicker,.section-kicker { color:#77797e; font-size:12px; letter-spacing:.08em; text-transform:uppercase; }
+.editorial-hero h1 { max-width:1200px; margin:50px 0 30px; font-size:clamp(64px,12.5vw,176px); font-weight:400; letter-spacing:-.095em; line-height:.84; }
+.editorial-hero h1 { animation:heroArrive .85s cubic-bezier(.2,.7,.2,1) both; }
+.editorial-hero .hero-dynamic { color:var(--accent); white-space:nowrap; }
+.editorial-hero .hero-dynamic:after { content:"|"; display:inline-block; margin-left:.08em; color:var(--ink); animation:cursorBlink .85s steps(2,start) infinite; }
+.hero-foot { display:flex; align-items:flex-end; justify-content:space-between; gap:24px; }
+.hero-foot p { max-width:460px; margin:0; color:#66686d; font-size:17px; line-height:1.55; }
+.hero-cta { display:inline-flex; align-items:center; gap:28px; padding:14px 0; border-bottom:1px solid var(--ink); color:var(--ink) !important; font-size:13px; text-decoration:none !important; transition:gap .2s ease,color .2s ease; }
+.hero-cta:hover { gap:40px; color:var(--accent) !important; }
+.hero-cta span { font-size:18px; }
+.editorial-intro { display:grid; grid-template-columns:2.2fr 1fr; gap:8vw; padding:94px 0 100px; border-top:1px solid var(--line); }
+.editorial-intro h2 { max-width:850px; margin:0; font-size:clamp(36px,6.4vw,88px); font-weight:400; letter-spacing:-.075em; line-height:.99; }
+.editorial-intro p { max-width:370px; margin:6px 0 0; color:#6a6c71; font-size:14px; line-height:1.75; }
+.portfolio-section { padding:0 0 115px; }
+.section-heading { display:flex; justify-content:space-between; align-items:center; gap:18px; margin:0 0 23px; padding:0 0 14px; border-bottom:1px solid var(--line); }
+.section-heading h2 { margin:0; font-size:13px; font-weight:500; }
+.section-heading span { color:#77797e; font-size:12px; }
+.project-card { min-width:0; }
+.project-card .project-image { overflow:hidden; border-radius:2px; background:#f0f0f0; }
+.project-card .project-image img { display:block; width:100%; height:clamp(155px,22vw,275px); object-fit:cover; transition:transform .55s cubic-bezier(.2,.7,.2,1),filter .4s ease; }
+.project-card:hover .project-image img { transform:scale(1.035); filter:saturate(1.08); }
+.project-card h3 { margin:15px 0 4px; font-size:18px; font-weight:500; letter-spacing:-.035em; }
+.project-card p { margin:0; color:#77797e; font-size:12px; }
+#workbench { scroll-margin-top:24px; }
+.workbench-heading { display:flex; justify-content:space-between; align-items:flex-end; gap:24px; margin:0 0 24px; padding:0 0 16px; border-bottom:1px solid var(--line); }
+.workbench-heading h2 { margin:4px 0 0; font-size:clamp(32px,5vw,58px); font-weight:400; letter-spacing:-.075em; }
+.workbench-heading p { max-width:330px; margin:0; color:#77797e; font-size:13px; line-height:1.6; }
+.site-footer { display:flex; justify-content:space-between; gap:15px; margin-top:70px; padding:18px 0 0; border-top:1px solid var(--line); color:#77797e; font-size:12px; }
+.scroll-reveal { opacity:0; transform:translateY(22px); transition:opacity .65s ease,transform .65s cubic-bezier(.2,.7,.2,1); }
+.scroll-reveal.is-visible { opacity:1; transform:translateY(0); }
+.workflow-panel,.results-panel { border:1px solid var(--line) !important; border-radius:2px !important; padding:22px !important; background:#fff !important; box-shadow:none !important; }
+.workflow-panel h3,.results-panel h3 { margin-top:3px !important; color:var(--ink) !important; font-size:17px !important; font-weight:500 !important; letter-spacing:-.025em !important; }
+.gradio-container label,.gradio-container .prose { color:var(--ink) !important; }
+.gradio-container input,.gradio-container textarea,.gradio-container select { border:1px solid #d4d4d4 !important; border-radius:2px !important; background:#fff !important; color:#1c1d20 !important; box-shadow:none !important; }
+.gradio-container input:focus,.gradio-container textarea:focus { border-color:var(--accent) !important; box-shadow:0 0 0 2px rgba(227,93,66,.1) !important; }
+.gradio-container input::placeholder,.gradio-container textarea::placeholder { color:#999 !important; }
+.gradio-container button { border-radius:2px !important; transition:transform .18s ease,background .18s ease,color .18s ease !important; }
+.gradio-container button:hover { transform:translateY(-1px); }
+.gradio-container button.primary { border-color:var(--ink) !important; background:var(--ink) !important; color:#fff !important; }
+.gradio-container button.primary:hover { border-color:var(--accent) !important; background:var(--accent) !important; }
+.gradio-container [role=tab] { border-radius:0 !important; color:#77797e !important; }
+.gradio-container [role=tab][aria-selected=true] { border-bottom:1px solid var(--ink) !important; background:transparent !important; color:var(--ink) !important; }
+.gradio-container [data-testid="image"],.gradio-container [data-testid="image-slider"] { border-radius:2px !important; overflow:hidden; }
+.gradio-container details,.gradio-container [data-testid="accordion"] { border:1px solid var(--line) !important; border-radius:2px !important; background:#fff !important; }
+.gradio-container .label,.gradio-container .info { color:#77797e !important; }
+#open-guide-btn { width:auto; }
+#open-guide-btn:hover { color:var(--accent); }
+#guide-overlay-host { display:none; position:fixed !important; inset:0 !important; z-index:9999 !important; width:100vw !important; height:100vh !important; max-width:none !important; margin:0 !important; padding:0 !important; }
+#guide-overlay-host.guide-visible { display:block !important; }
+.guide-backdrop { position:fixed; inset:0; display:grid; place-items:center; padding:18px; background:rgba(20,20,20,.38); backdrop-filter:blur(9px); animation:guideFade .2s ease-out; }
+.guide-card { width:min(570px,100%); padding:30px; border:1px solid #d8d8d8; border-radius:2px; color:#1c1d20; background:#fff; box-shadow:0 20px 70px rgba(0,0,0,.18); animation:guideRise .25s ease-out; }
+.guide-topline { display:flex; justify-content:space-between; align-items:center; color:#77797e; font-size:11px; letter-spacing:.1em; text-transform:uppercase; }
+.guide-card h2 { margin:15px 0 8px; color:#1c1d20; font-size:28px; font-weight:500; letter-spacing:-.04em; }
+.guide-card p { min-height:74px; color:#66686d; font-size:15px; line-height:1.65; }
+.guide-dots { display:flex; gap:7px; margin:22px 0; }
+.guide-dots span { width:18px; height:3px; background:#d1d1d1; transition:all .2s ease; }
+.guide-dots span.active { width:34px; background:var(--accent); }
+.guide-actions { display:flex; justify-content:space-between; align-items:center; gap:12px; }
+.guide-actions button { padding:11px 16px; border:1px solid #d2d2d2; border-radius:2px; color:#1c1d20; background:#fff; cursor:pointer; font:inherit; }
+.guide-actions .guide-next { border-color:#1c1d20; color:#fff; background:#1c1d20; }
+.guide-skip { border-color:transparent !important; color:#6e6e73 !important; }
+@keyframes cursorBlink { to { opacity:0 } }
+@keyframes heroArrive { from { opacity:0; transform:translateY(28px) } to { opacity:1; transform:translateY(0) } }
+@keyframes guideFade { from { opacity:0 } to { opacity:1 } }
+@keyframes guideRise { from { opacity:0; transform:translateY(9px) } to { opacity:1; transform:translateY(0) } }
+@media (prefers-reduced-motion: reduce) { *,*::before,*::after { animation-duration:.01ms !important; transition-duration:.01ms !important; scroll-behavior:auto !important; } }
+@media (max-width:760px) { .gradio-container { padding:0 14px 50px !important; } .reference-nav .nav-note { display:none; } .reference-nav .nav-links { gap:13px; font-size:11px; } .editorial-hero { min-height:580px; padding:42px 0 26px; } .editorial-hero h1 { margin:45px 0 28px; font-size:clamp(44px,11vw,84px); } .hero-foot { align-items:flex-start; flex-direction:column; gap:18px; } .editorial-intro { grid-template-columns:1fr; gap:24px; padding:65px 0; } .portfolio-section { padding-bottom:75px; } .project-grid { flex-wrap:wrap !important; } .project-grid > .project-card { flex:1 1 100% !important; } .workbench-heading { align-items:flex-start; flex-direction:column; gap:10px; } .workflow-panel,.results-panel { padding:15px !important; } .project-card .project-image img { height:220px; } .guide-card { padding:23px; } .site-footer { flex-direction:column; } }
+"""
+
+
+APP_CSS += r"""
+:root { color-scheme:dark; --ink:#f5f5f7; --muted:#a1a1a6; --accent:#2997ff; --line:rgba(255,255,255,.13); }
+html,body,#root,.gradio-container { background:#000 !important; color:var(--ink) !important; }
+body,button,input,textarea,select { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif !important; }
+.gradio-container { width:100% !important; max-width:none !important; margin:0 !important; padding:0 clamp(22px,5vw,96px) 90px !important; box-sizing:border-box !important; }
+.gradio-container .main { width:100% !important; max-width:none !important; }
+.gradio-container { font-size:16px !important; }
+.reference-nav { min-height:52px; border-bottom:1px solid rgba(255,255,255,.12); color:#f5f5f7; }
+.reference-nav .brand-icon { width:22px; height:22px; border:0; color:#2997ff; font-size:19px; }
+.reference-nav .brand-name { font-size:13px; font-weight:600; }
+.reference-nav .nav-note { color:#86868b; }
+.reference-nav .nav-links { gap:34px; color:#b7b7bc; font-size:14px; }
+.reference-nav a:hover,.reference-nav button:hover { color:#fff; }
+.reference-nav button { color:#b7b7bc; }
+.editorial-hero { min-height:0; display:flex; align-items:center; justify-content:center; padding:68px 0 28px; text-align:center; }
+.hero-kicker,.section-kicker { color:#a1a1a6; font-size:12px; letter-spacing:.04em; }
+.editorial-hero h1 { max-width:1200px; margin:16px 0 18px; color:#f5f5f7; font-size:clamp(52px,7vw,112px); font-weight:650; letter-spacing:-.065em; line-height:1; }
+.editorial-hero .hero-tagline { color:#f5f5f7; font-size:clamp(24px,3vw,42px); font-weight:550; letter-spacing:-.035em; line-height:1.2; }
+.editorial-hero .hero-dynamic { color:#f5f5f7; }
+.editorial-hero .hero-dynamic:after { color:#2997ff; }
+.editorial-hero .hero-dynamic { display:inline-block; min-width:9ch; white-space:nowrap; transition:opacity .22s ease; }
+.editorial-hero .hero-dynamic.is-changing { opacity:0; }
+.hero-foot { display:flex; flex-direction:column; align-items:center; gap:18px; }
+.hero-foot p { max-width:620px; color:#a1a1a6; font-size:clamp(16px,2.2vw,21px); line-height:1.45; }
+.hero-cta { gap:8px; padding:9px 18px; border:0; border-radius:999px; color:#fff !important; background:#0071e3; font-size:14px; }
+.hero-cta:hover { gap:12px; color:#fff !important; background:#147ce5; }
+.hero-cta span { font-size:16px; }
+.hero-secondary { color:#2997ff !important; font-size:14px; text-decoration:none !important; }
+.hero-secondary:hover { text-decoration:underline !important; }
+#hero-art { width:min(100%,1100px) !important; max-width:1100px !important; height:clamp(360px,40vw,500px) !important; margin:0 auto; overflow:hidden; border-radius:26px; background:#080a0f; box-shadow:0 30px 100px rgba(0,70,160,.17); }
+#hero-art .image-container,#hero-art .image-frame { width:100% !important; height:100% !important; min-height:100% !important; }
+#hero-art .image-container > button { display:block !important; width:100% !important; height:100% !important; }
+#hero-art img { display:block; width:100%; height:100% !important; border-radius:26px; object-fit:cover; }
+#hero-art button { display:none !important; }
+.hero-caption { display:flex; justify-content:space-between; max-width:1100px; margin:12px auto 0; color:#a1a1a6; font-size:13px; line-height:1.45; }
+.editorial-intro { grid-template-columns:1fr; gap:18px; padding:88px 0 70px; border-top:0; text-align:center; }
+.editorial-intro h2 { max-width:900px; margin:auto; color:#f5f5f7; font-size:clamp(36px,6vw,68px); font-weight:650; letter-spacing:-.055em; line-height:1.02; }
+.editorial-intro p { max-width:680px; margin:auto; color:#a1a1a6; font-size:17px; line-height:1.55; }
+.portfolio-section { margin:20px 0 70px; padding:48px clamp(16px,4vw,42px) 56px; border-radius:24px; background:#111113; }
+.section-heading { align-items:center; margin-bottom:26px; padding-bottom:16px; border-color:rgba(255,255,255,.18); }
+.section-heading h2 { color:#f5f5f7; font-size:clamp(28px,4.5vw,46px); font-weight:600; letter-spacing:-.05em; }
+.section-heading span { color:#a1a1a6; font-size:14px; }
+.project-card .project-image { border-radius:18px; background:#101012; }
+.project-card .project-image img { height:clamp(180px,23vw,270px); border-radius:18px; object-fit:contain; background:#f5f5f7; }
+.project-card h3 { color:#f5f5f7; font-size:21px; font-weight:600; }
+.project-card p { color:#a1a1a6; font-size:15px; line-height:1.5; }
+.workbench-heading { margin:0 0 28px; padding:42px 0 18px; border-top:1px solid rgba(255,255,255,.14); border-bottom-color:rgba(255,255,255,.16); }
+.workbench-heading h2 { color:#f5f5f7; font-size:clamp(38px,6vw,70px); font-weight:650; letter-spacing:-.065em; }
+.workbench-heading p { color:#a1a1a6; }
+.sky-heading { margin:0 0 22px; padding:56px 0 0; border-top:1px solid rgba(255,255,255,.14); }
+.sky-heading h2 { margin:7px 0 8px; color:#f5f5f7; font-size:clamp(36px,6vw,68px); font-weight:650; letter-spacing:-.06em; }
+.sky-heading p { color:#a1a1a6; }
+#sky-map { scroll-margin-top:30px; }
+#sky-map iframe { min-height:520px; border-radius:20px !important; }
+.workflow-panel,.results-panel { border-color:rgba(255,255,255,.14) !important; border-radius:20px !important; background:#111113 !important; box-shadow:0 18px 45px rgba(0,0,0,.24) !important; }
+.workflow-panel { flex:0 0 clamp(360px,32%,460px) !important; }
+.results-panel { flex:1 1 0 !important; min-width:0 !important; }
+#workbench { align-items:flex-start !important; gap:24px !important; }
+#workbench > .workflow-panel,#workbench > .results-panel { min-width:0 !important; }
+.workflow-panel .form,.workflow-panel [style*="min-width: min(480px"] { width:100% !important; min-width:0 !important; }
+.workflow-panel .form > *, .workflow-panel .form .block { min-width:0 !important; max-width:100% !important; }
+.workflow-panel h3,.results-panel h3 { color:#f5f5f7 !important; }
+.gradio-container,.gradio-container label,.gradio-container .prose { color:#f5f5f7 !important; }
+.gradio-container .prose { font-size:15px !important; line-height:1.55 !important; }
+.workflow-panel label,.results-panel label { font-size:15px !important; }
+.workflow-panel label,.results-panel label { border-color:#3a3a3c !important; background:transparent !important; color:#f5f5f7 !important; box-shadow:none !important; }
+.workflow-panel .wrap { border-color:#3a3a3c !important; background:transparent !important; }
+.workflow-panel input,.workflow-panel textarea,.workflow-panel select,.workflow-panel button,.results-panel button { font-size:15px !important; }
+.workflow-panel input,.workflow-panel textarea,.workflow-panel select { min-height:44px; }
+.workflow-panel input[type="number"] { min-height:34px !important; height:34px !important; }
+.workflow-panel .wrap:has(input[type="checkbox"]) { min-width:0 !important; width:100% !important; }
+.workflow-panel .block:not(.hide-container),.results-panel .block:not(.hide-container) { border:1px solid #3a3a3c !important; border-radius:12px !important; background:#1c1c1e !important; }
+.workflow-panel .upload-container { border:1px dashed #55555a !important; border-radius:12px !important; background:#1c1c1e !important; color:#a1a1a6 !important; }
+.workflow-panel .upload-container:hover { border-color:#2997ff !important; background:#202024 !important; }
+.workflow-panel [data-testid="upload-text"],.workflow-panel [data-testid="upload-text"] * { color:#a1a1a6 !important; }
+.workflow-panel [role="combobox"] { border-color:#3a3a3c !important; background:#1c1c1e !important; color:#f5f5f7 !important; }
+.results-panel .image-container,.results-panel .image-frame { border-radius:12px !important; background:#1c1c1e !important; }
+.results-panel .image-container > button { width:100% !important; background:#1c1c1e !important; }
+.results-panel .image-frame img { background:#1c1c1e !important; }
+.results-empty-state { margin:6px 0 0; padding:26px 22px; border:1px dashed #3a3a3c; border-radius:14px; background:linear-gradient(145deg,#171719,#111113); }
+.results-empty-state p { max-width:46ch; margin:0; color:#b7b7bc; font-size:15px; line-height:1.6; }
+.results-empty-state strong { color:#f5f5f7; }
+.result-output { min-width:0 !important; }
+.workflow-panel .cleanup-options > .form { display:grid !important; grid-template-columns:repeat(auto-fit,minmax(120px,1fr)) !important; gap:4px 10px !important; }
+.workflow-panel .cleanup-options .block { width:100% !important; min-height:40px !important; padding:4px 2px !important; border:0 !important; border-radius:8px !important; background:transparent !important; }
+.workflow-panel .cleanup-options label { display:flex !important; width:100% !important; min-height:34px !important; align-items:center !important; gap:9px !important; white-space:nowrap; font-size:14px !important; }
+.workflow-panel .cleanup-options input[type="checkbox"] { flex:0 0 18px; }
+.workflow-panel > *, .results-panel > * { min-width:0; }
+.workflow-panel [data-testid="checkbox-group"],.workflow-panel .wrap:has(input[type="checkbox"]) { display:flex; flex-wrap:wrap; align-items:center; gap:10px 18px; }
+.workflow-panel input[type="checkbox"] { min-height:0; width:18px; height:18px; accent-color:#0071e3; }
+.workflow-panel [data-testid="checkbox-group"] label,.workflow-panel label:has(input[type="checkbox"]) { display:inline-flex; align-items:center; gap:9px; min-height:42px; }
+.results-panel [data-testid="image-slider"] { min-height:clamp(320px,34vw,440px); }
+.results-panel [data-testid="image-slider"] img { max-height:440px; object-fit:contain; }
+.results-panel [data-testid="image"] img { object-fit:contain; }
+.results-panel .empty { min-height:0 !important; }
+.workflow-panel h3,.results-panel h3 { font-size:20px !important; }
+.workflow-panel button,.results-panel button { font-size:14px !important; }
+.gradio-container input,.gradio-container textarea,.gradio-container select { border-color:#3a3a3c !important; border-radius:10px !important; background:#1c1c1e !important; color:#f5f5f7 !important; }
+.gradio-container input:focus,.gradio-container textarea:focus { border-color:#2997ff !important; box-shadow:0 0 0 2px rgba(41,151,255,.22) !important; }
+.gradio-container input::placeholder,.gradio-container textarea::placeholder { color:#8e8e93 !important; }
+.gradio-container button { border-radius:999px !important; }
+.gradio-container button.primary { border-color:#0071e3 !important; background:#0071e3 !important; color:white !important; }
+.gradio-container button.primary:hover { border-color:#147ce5 !important; background:#147ce5 !important; }
+.gradio-container [role=tab] { color:#a1a1a6 !important; }
+.gradio-container [role=tab][aria-selected=true] { border-bottom-color:#f5f5f7 !important; color:#f5f5f7 !important; }
+.gradio-container details,.gradio-container [data-testid="accordion"] { border-color:#3a3a3c !important; border-radius:12px !important; background:#1c1c1e !important; }
+.gradio-container .label,.gradio-container .info { color:#a1a1a6 !important; }
+.site-footer { border-color:rgba(255,255,255,.14); color:#86868b; }
+.guide-backdrop { background:rgba(0,0,0,.68); }
+.guide-card { border-color:#39393b; border-radius:20px; color:#f5f5f7; background:#1c1c1e; box-shadow:0 24px 80px rgba(0,0,0,.55); }
+.guide-topline,.guide-card p { color:#a1a1a6; }
+.guide-card h2 { color:#f5f5f7; }
+.guide-dots span { background:#48484a; }
+.guide-dots span.active { background:#2997ff; }
+.guide-actions button { border-color:#48484a; color:#f5f5f7; background:#2c2c2e; }
+.guide-actions .guide-next { border-color:#0071e3; background:#0071e3; }
+.guide-skip { color:#a1a1a6 !important; }
+@media (max-width:900px) { #workbench { flex-direction:column !important; gap:18px !important; } .workflow-panel,.results-panel { flex:1 1 auto !important; width:100% !important; } .results-panel [data-testid="image-slider"] { min-height:clamp(300px,65vw,480px); } }
+@media (max-width:760px) { .gradio-container { padding:0 16px 50px !important; } .reference-nav .nav-links { gap:12px; font-size:12px; } .reference-nav .nav-note { display:none; } .editorial-hero { min-height:0; padding:50px 0 24px; } .editorial-hero h1 { margin:18px 0; font-size:clamp(42px,10vw,70px); } .editorial-hero .hero-tagline { font-size:clamp(20px,5.5vw,30px); } .hero-foot p { font-size:17px; } .editorial-intro { padding:56px 0 42px; } .portfolio-section { margin:12px 0 50px; padding:28px 16px 34px; border-radius:18px; } .project-card .project-image img { height:220px; } .workbench-heading { padding-top:30px; } #hero-art { height:clamp(300px,92vw,440px); border-radius:18px; } #hero-art img { border-radius:18px; } .hero-caption { flex-wrap:wrap; font-size:12px; gap:6px 16px; } #sky-map iframe { min-height:430px; } .workflow-panel,.results-panel { padding:16px !important; } }
+"""
+
+
+APP_JS = r"""() => {
+ const boot = () => {
+  const key = 'astropure-guide-dismissed-v2';
+  const host = document.getElementById('guide-overlay-host');
+  if (!host || host.dataset.guideReady) return Boolean(host);
+  host.dataset.guideReady = '1';
+  if ('IntersectionObserver' in window && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const revealObserver = new IntersectionObserver((entries) => entries.forEach((entry) => {
+      if (entry.isIntersecting) { entry.target.classList.add('is-visible'); revealObserver.unobserve(entry.target); }
+    }), {threshold:0.12});
+    document.querySelectorAll('.hero-art,.hero-caption,.editorial-intro,.portfolio-section,.workbench-heading,#workbench,#sky-map').forEach((element) => {
+      element.classList.add('scroll-reveal'); revealObserver.observe(element);
+    });
+  }
+  const dynamicWord = document.getElementById('hero-dynamic');
+  if (dynamicWord && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    const words = ['more detail', 'more color', 'more wonder'];
+    let wordIndex = 0;
+    window.setInterval(() => {
+      dynamicWord.classList.add('is-changing');
+      window.setTimeout(() => {
+        wordIndex = (wordIndex + 1) % words.length;
+        dynamicWord.textContent = words[wordIndex];
+        dynamicWord.classList.remove('is-changing');
+      }, 220);
+    }, 2800);
+  }
+  const titles = ['Choose an image', 'Set your cleanup options', 'Run the cleanup', 'Inspect the result', 'Explore the sky'];
+  const copy = [
+    'Upload one or more FITS, FIT, PNG, JPEG, or TIFF images. You can also start with a built-in sample or send a photo from your phone using the QR upload panel.',
+    'Adjust noise reduction and choose whether to reduce sky glow, remove light trails, or reveal faint detail. Camera profile, calibration frames, and plate-solving are in Advanced settings.',
+    'Select Enhance my image and wait for processing to finish. Multiple selected frames are aligned and stacked automatically.',
+    'Compare before and after, zoom in on image detail, and review the processing report. Download the cleaned image as PNG or 16-bit TIFF when you are ready.',
+    'Open the Sky map section to explore a survey image. Search by object name or coordinates, choose a survey, then select Explore. Reopen this guide any time from the top of the page.'
+  ];
+  const title = host.querySelector('[data-guide-title]');
+  const body = host.querySelector('[data-guide-copy]');
+  const count = host.querySelector('[data-guide-count]');
+  const dots = [...host.querySelectorAll('[data-guide-dot]')];
+  const back = host.querySelector('[data-guide-back]');
+  const next = host.querySelector('[data-guide-next]');
+  const skip = host.querySelectorAll('[data-guide-skip]');
+  let step = 0;
+  const render = () => {
+    title.textContent = titles[step]; body.textContent = copy[step];
+    count.textContent = `Step ${step + 1} of ${titles.length}`;
+    dots.forEach((dot, i) => dot.classList.toggle('active', i === step));
+    back.disabled = step === 0; back.style.opacity = step === 0 ? '.45' : '1';
+    next.textContent = step === titles.length - 1 ? 'Get started' : 'Next';
+  };
+  const close = () => { host.classList.remove('guide-visible'); try { localStorage.setItem(key, '1'); } catch (_) {} };
+  const open = () => { step = 0; render(); host.classList.add('guide-visible'); next.focus(); };
+  render();
+  try { if (!localStorage.getItem(key)) open(); } catch (_) { open(); }
+  const trigger = document.querySelector('#open-guide-btn button') || document.getElementById('open-guide-btn');
+  if (trigger) trigger.addEventListener('click', open);
+  skip.forEach((button) => button.addEventListener('click', close));
+  back.addEventListener('click', () => { if (step > 0) { step--; render(); } });
+  next.addEventListener('click', () => { if (step < titles.length - 1) { step++; render(); } else close(); });
+  host.addEventListener('click', (event) => { if (event.target === host.querySelector('.guide-backdrop')) close(); });
+  document.addEventListener('keydown', (event) => { if (event.key === 'Escape' && host.classList.contains('guide-visible')) close(); });
+  return true;
+ };
+ if (!boot()) {
+   const watcher = new MutationObserver(() => { if (boot()) watcher.disconnect(); });
+   watcher.observe(document.documentElement, {childList:true, subtree:true});
+ }
+}"""
+
+
 def build_ui() -> gr.Blocks:
-    with gr.Blocks(title="AstroPure AI — Night-Sky Calibration & Cleanup") as demo:
-        gr.Markdown(
-            "# AstroPure AI — Night-Sky Photo Cleaner & Calibrator\n"
-            "Upload **any** night-sky photo (**FITS/FIT** from astro cameras/telescopes, **RAW/TIFF/PNG** from DSLRs, or **JPEG/PNG** from a smartphone). "
-            "Includes **QR Phone Upload**, **Interactive 3D Sky Survey View**, and **Anti-Hallucination Verification**."
+    blocks_options = {"title": "AstroPure AI — Night-Sky Calibration & Cleanup"}
+    if GRADIO_MAJOR_VERSION < 6:
+        blocks_options.update(css=APP_CSS, js=APP_JS)
+    with gr.Blocks(**blocks_options) as demo:
+        gr.HTML(
+            '<nav class="reference-nav"><span class="brand-icon">✦</span><span class="brand-name">AstroPure</span>'
+            '<span class="nav-note">Night-sky image studio</span><div class="nav-links">'
+            '<a href="#showcase">Highlights</a><a href="#sky-map">Sky map</a><a href="#workbench">Studio</a>'
+            '<button type="button" id="open-guide-btn">How to use</button></div></nav>'
+            '<section class="editorial-hero"><div class="hero-kicker">INTRODUCING ASTROPURE AI</div>'
+            '<h1>AstroPure AI</h1><div class="hero-tagline">See the sky in <span class="hero-dynamic" id="hero-dynamic">more detail</span>.</div>'
+            '<div class="hero-foot"><p>Calibrate the frame. Clear the noise. Keep the stars.</p>'
+            '<a class="hero-cta" href="#workbench">Explore the studio <span>›</span></a>'
+            '<a class="hero-secondary" href="#showcase">Watch the highlights <span>↓</span></a></div></section>',
+            elem_classes=["site-intro"]
+        )
+        hero_image_options = {"buttons": []} if GRADIO_MAJOR_VERSION >= 6 else {}
+        gr.Image(
+            value=os.path.join(DATASET_ROOT, "astro_ai", "samples", "phone_night_sample.jpg"),
+            show_label=False, interactive=False, container=False, height=500, width=1100,
+            alt_text="Simulated smartphone capture of the Dumbbell Nebula M27",
+            elem_id="hero-art", elem_classes=["hero-art"], **hero_image_options
+        )
+        gr.HTML('<div class="hero-caption"><span>M27 · simulated smartphone sample</span><span>Explore the image studio below ↓</span></div>')
+        gr.HTML(
+            '<section class="editorial-intro"><h2>More of the night.<br>Still your image.</h2>'
+            '<p>Bring out detail with camera calibration, sky-glow cleanup, and denoising built to protect star cores. Compare the result before you save it.</p></section>'
+        )
+        with gr.Column(elem_id="showcase", elem_classes=["portfolio-section"]):
+            gr.HTML('<div class="section-heading"><h2>Get the highlights.</h2><span>Made with the AstroPure image pipeline</span></div>')
+            with gr.Row(elem_classes=["project-grid"]):
+                with gr.Column(elem_classes=["project-card"]):
+                    gr.Image(value=os.path.join(DATASET_ROOT, "astro_ai", "outputs", "showcase_m33_fits.png"), show_label=False, interactive=False, height=230, elem_classes=["project-image"])
+                    gr.HTML('<h3>M33 · deep-sky calibration</h3><p>Master frames, background correction, and noise cleanup</p>')
+                with gr.Column(elem_classes=["project-card"]):
+                    gr.Image(value=os.path.join(DATASET_ROOT, "astro_ai", "outputs", "showcase_phone_night.png"), show_label=False, interactive=False, height=230, elem_classes=["project-image"])
+                    gr.HTML('<h3>Night photo · blind correction</h3><p>Vignetting and sky glow cleanup without master frames</p>')
+                with gr.Column(elem_classes=["project-card"]):
+                    gr.Image(value=os.path.join(DATASET_ROOT, "astro_ai", "outputs", "showcase_satellite_trail.png"), show_label=False, interactive=False, height=230, elem_classes=["project-image"])
+                    gr.HTML('<h3>M82 · trail cleanup</h3><p>Trail detection with starfield detail preserved</p>')
+        gr.HTML(
+            '<div class="workbench-heading"><div><div class="section-kicker">ASTROPURE TOOL &nbsp; / &nbsp; 01</div>'
+            '<h2>Image studio</h2></div><p>Choose your frames and tune the cleanup. Your comparison and downloads appear alongside the controls.</p></div>'
+        )
+        gr.HTML(
+            '<div class="guide-backdrop"><section class="guide-card" role="dialog" aria-modal="true" aria-labelledby="guide-heading">'
+            '<div class="guide-topline"><span>AstroPure quick start</span><span data-guide-count></span></div>'
+            '<h2 id="guide-heading" data-guide-title></h2><p data-guide-copy></p>'
+            '<div class="guide-dots" aria-hidden="true">' + ''.join('<span data-guide-dot></span>' for _ in range(5)) + '</div>'
+            '<div class="guide-actions"><button class="guide-skip" data-guide-skip>Skip guide</button>'
+            '<div style="display:flex;gap:8px"><button data-guide-back>Back</button><button class="guide-next" data-guide-next>Next</button></div></div>'
+            '</section></div>', elem_id="guide-overlay-host"
         )
 
-        with gr.Row():
-            with gr.Column(scale=1):
+        with gr.Row(elem_id="workbench"):
+            with gr.Column(scale=1, elem_classes=["workflow-panel"]):
+                gr.Markdown("### Choose an image")
                 files_in = gr.File(
-                    label="1. Upload Night-Sky Photo(s) (FITS, PNG, JPG, TIFF)",
+                    label="Select night-sky photo(s)",
                     file_count="multiple",
                     type="filepath",
+                    height=180,
                 )
-
-                with gr.Accordion("Upload from Phone (QR Code)", open=False):
-                    qr_btn = gr.Button("Generate Phone Upload QR Code")
-                    qr_img = gr.Image(label="Scan with Phone Camera", type="numpy", height=220)
-                    phone_session = gr.State("")
-                    qr_status = gr.Markdown("Click above to generate a QR code for your phone.")
-                    load_phone_btn = gr.Button("Load Uploaded Phone Photo(s)")
+                gr.Markdown("FITS, FIT, PNG, JPEG, or TIFF. Select more than one frame to stack them.")
 
                 sample_in = gr.Dropdown(
                     choices=SAMPLE_CHOICES,
                     value="M33 (Triangulum Galaxy - FITS)",
-                    label="Or Try a Built-in Cosmothon Sample",
+                    label="Or explore with a sample",
                 )
-                cam_in = gr.Dropdown(
-                    choices=["auto", "astro_fits", "dslr_rgb", "phone_photo"],
-                    value="auto",
-                    label="Camera Type",
-                )
-                denoise_in = gr.Slider(0.0, 1.0, value=0.85, step=0.05, label="AI Denoise Strength (Star-Protected)")
-                with gr.Row():
-                    bg_in = gr.Checkbox(value=True, label="Remove Sky Glow")
-                    trails_in = gr.Checkbox(value=True, label="Remove Satellite Trails")
-                    stretch_in = gr.Checkbox(value=True, label="Auto-Stretch")
+                with gr.Accordion("Send a photo from your phone", open=False):
+                    qr_btn = gr.Button("Create phone upload QR code")
+                    qr_img = gr.Image(label="Scan this code with your phone", type="numpy", height=220)
+                    phone_session = gr.State("")
+                    qr_status = gr.Markdown("Your phone and computer should be on the same Wi-Fi for local uploads.")
+                    load_phone_btn = gr.Button("Load phone photo(s)")
 
-                with gr.Accordion("Optional: Calibration Frames (Darks / Flats / Bias)", open=False):
+                gr.Markdown("### Refine your image")
+                denoise_in = gr.Slider(0.0, 1.0, value=0.85, step=0.05, label="Noise reduction", info="Star cores are protected")
+                with gr.Row(elem_classes=["cleanup-options"]):
+                    bg_in = gr.Checkbox(value=True, label="Reduce sky glow")
+                    trails_in = gr.Checkbox(value=True, label="Remove light trails")
+                    stretch_in = gr.Checkbox(value=True, label="Reveal faint detail")
+
+                with gr.Accordion("Advanced settings", open=False):
+                    cam_in = gr.Dropdown(
+                        choices=["auto", "astro_fits", "dslr_rgb", "phone_photo"],
+                        value="auto",
+                        label="Camera profile",
+                    )
                     use_ds_cal = gr.Checkbox(
                         value=True,
-                        label="Auto-use Cosmothon Master Calibration Frames (when compatible)",
+                        label="Use compatible Cosmothon calibration frames",
                     )
+                    gr.Markdown("You can also provide your own dark, flat, and bias frames.")
                     dark_in = gr.File(label="Custom Master Dark (.fit/.fits)", type="filepath")
                     flat_in = gr.File(label="Custom Master Flat (.fit/.fits)", type="filepath")
                     bias_in = gr.File(label="Custom Master Bias (.fit/.fits)", type="filepath")
 
-                with gr.Accordion("Optional: 3D Sky Plate-Solving (Free Astrometry.net Key)", open=False):
+                with gr.Accordion("Plate-solve an unknown camera photo", open=False):
                     astro_key_in = gr.Textbox(
-                        label="Astrometry.net API Key (only needed for unknown phone/DSLR photos)",
-                        placeholder="Paste free key from nova.astrometry.net (optional)",
+                        label="Free Astrometry.net API key · optional",
+                        placeholder="Paste your key here",
                         type="password",
                     )
 
-                run_btn = gr.Button("Clean & Calibrate Photo", variant="primary")
+                run_btn = gr.Button("Enhance my image", variant="primary", size="lg")
 
-            with gr.Column(scale=2):
-                slider_out = gr.ImageSlider(label="Before (Left) vs After (Right)", type="numpy")
-                with gr.Tabs():
-                    with gr.Tab("Side-by-Side"):
-                        with gr.Row():
-                            before_out = gr.Image(label="Before (Raw Auto-Stretched)", type="numpy")
-                            after_out = gr.Image(label="After (AstroPure AI)", type="numpy")
-                    with gr.Tab("400% Zoom Inspector"):
-                        with gr.Row():
-                            zoom_b_out = gr.Image(label="Before (Center Crop)", type="numpy")
-                            zoom_a_out = gr.Image(label="After (Center Crop)", type="numpy")
-                    with gr.Tab("What Was Removed (Noise & Trails)"):
-                        residual_out = gr.Image(label="6x Magnified Residual (Noise + Trails Only)", type="numpy")
-                    with gr.Tab("Sky Glow Model"):
-                        bg_out = gr.Image(label="Estimated 2D Light Pollution Gradient", type="numpy")
-                    with gr.Tab("3D Sky View (Aladin Lite)"):
-                        with gr.Row():
-                            sky_target_in = gr.Textbox(value="M33", label="Sky Target or RA Dec (e.g. M31, Orion, 23.44 30.66)")
-                            survey_in = gr.Dropdown(choices=SURVEY_CHOICES, value="CDS/P/DSS2/color", label="All-Sky Survey")
-                            sky_go_btn = gr.Button("Update 3D Sky")
-                        aladin_out = gr.HTML(value=_build_aladin_html("M33"))
-                report_out = gr.Markdown()
-                with gr.Row():
-                    dl_png = gr.File(label="Download Cleaned PNG (8-bit)")
-                    dl_tiff = gr.File(label="Download Cleaned TIFF (16-bit)")
+            with gr.Column(scale=2, elem_classes=["results-panel"]):
+                gr.Markdown("### Your image")
+                results_empty_state = gr.Markdown(
+                    "Choose a sample or upload an image, then select **Enhance my image** to see your before-and-after results.",
+                    elem_classes=["results-empty-state"],
+                )
+                with gr.Column(elem_classes=["result-output"], visible=False) as result_content:
+                    slider_out = gr.ImageSlider(label="Drag the handle to compare", type="numpy", height=320)
+                    with gr.Tabs():
+                        with gr.Tab("Compare"):
+                            with gr.Row():
+                                before_out = gr.Image(label="Before", type="numpy", height=220)
+                                after_out = gr.Image(label="After", type="numpy", height=220)
+                        with gr.Tab("Inspect detail"):
+                            with gr.Row():
+                                zoom_b_out = gr.Image(label="Before · 4× view", type="numpy", height=220)
+                                zoom_a_out = gr.Image(label="After · 4× view", type="numpy", height=220)
+                        with gr.Tab("What changed"):
+                            residual_out = gr.Image(label="Denoising residual · magnified", type="numpy", height=360)
+                        with gr.Tab("Sky glow"):
+                            bg_out = gr.Image(label="Estimated sky background", type="numpy", height=360)
+                    report_out = gr.Markdown()
+                    with gr.Row():
+                        dl_png = gr.File(label="Download Cleaned PNG (8-bit)", height=72)
+                        dl_tiff = gr.File(label="Download Cleaned TIFF (16-bit)", height=72)
+
+        with gr.Column(elem_id="sky-map"):
+            gr.HTML(
+                '<div class="sky-heading"><div class="section-kicker">INTERACTIVE SKY SURVEY</div>'
+                '<h2>Look a little deeper.</h2><p>Search a familiar object or enter coordinates to explore archival sky imagery.</p></div>'
+            )
+            with gr.Row():
+                sky_target_in = gr.Textbox(value="M33", label="Find a sky object", placeholder="M31, Orion, or 23.44 30.66")
+                survey_in = gr.Dropdown(choices=SURVEY_CHOICES, value="CDS/P/DSS2/color", label="Survey")
+                sky_go_btn = gr.Button("Explore", variant="primary")
+            aladin_out = gr.HTML(value=_build_aladin_html("M33"))
 
         qr_btn.click(fn=generate_phone_qr, inputs=[], outputs=[qr_img, phone_session, qr_status])
         load_phone_btn.click(fn=load_phone_photos, inputs=[phone_session], outputs=[files_in, qr_status])
         sky_go_btn.click(fn=update_sky_view, inputs=[sky_target_in, survey_in], outputs=[aladin_out])
 
         run_btn.click(
-            fn=run_ui,
+            fn=run_ui_show_results,
             inputs=[
                 files_in, sample_in, cam_in, use_ds_cal,
                 dark_in, flat_in, bias_in,
@@ -459,13 +783,46 @@ def build_ui() -> gr.Blocks:
                 residual_out, bg_out,
                 aladin_out, sky_target_in,
                 report_out, dl_png, dl_tiff,
+                result_content, results_empty_state,
             ],
         )
+        gr.HTML('<footer class="site-footer"><span>AstroPure AI</span><span>Made for the moments you look up.</span></footer>')
     return demo
 
 
 # FastAPI app with mobile-only upload route + mounted Gradio UI
 fastapi_app = FastAPI(title="AstroPure AI")
+
+
+@fastapi_app.get("/sky-view", response_class=HTMLResponse)
+async def sky_view_page(
+    target: str = Query(default="M33", max_length=160),
+    survey: str = Query(default="CDS/P/DSS2/color"),
+    fov: float = Query(default=1.8, ge=0.1, le=360.0),
+):
+    """Serve Aladin in a normal document so Gradio's HTML sanitization cannot block its scripts."""
+    allowed_surveys = {value for _, value in SURVEY_CHOICES}
+    selected_survey = survey if survey in allowed_surveys else "CDS/P/DSS2/color"
+    target_js = json.dumps(target.strip() or "M33").replace("<", "\\u003c")
+    survey_js = json.dumps(selected_survey)
+    return HTMLResponse(f"""<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AstroPure · Interactive sky</title>
+<style>html,body,#aladin-div{{width:100%;height:100%;margin:0;background:#080e1c}}#status{{position:absolute;z-index:5;left:16px;top:14px;padding:8px 11px;border:1px solid #293954;border-radius:10px;background:#101b2c;color:#c5d4ec;font:13px system-ui,sans-serif}}#status:empty{{display:none}}</style>
+<script src="https://aladin.cds.unistra.fr/AladinLite/api/v3/latest/aladin.js" charset="utf-8" onerror="document.getElementById('status').textContent='Aladin Lite could not load. Check your internet connection and reload this view.'"></script>
+</head><body><div id="status">Loading sky survey…</div><div id="aladin-div"></div>
+<script>
+const target = {target_js};
+const survey = {survey_js};
+if (window.A && A.init) {{
+  A.init.then(() => {{
+    A.aladin('#aladin-div', {{survey, target, fov:{float(fov):.3f}, projection:'SIN', showReticle:true, showZoomControl:true, fullScreen:true}});
+    document.getElementById('status').textContent = '';
+  }}).catch(() => {{ document.getElementById('status').textContent = 'The sky survey failed to initialize. Try another survey or reload.'; }});
+}} else {{
+  document.getElementById('status').textContent = 'Aladin Lite could not load. Check your internet connection and reload this view.';
+}}
+</script></body></html>""")
 
 
 @fastapi_app.get("/phone-upload", response_class=HTMLResponse)
@@ -527,7 +884,8 @@ async def phone_upload_post(session: str = Query(...), files: List[UploadFile] =
 
 
 demo = build_ui()
-app = gr.mount_gradio_app(fastapi_app, demo, path="/")
+mount_options = {"css": APP_CSS, "js": APP_JS} if GRADIO_MAJOR_VERSION >= 6 else {}
+app = gr.mount_gradio_app(fastapi_app, demo, path="/", **mount_options)
 
 
 if __name__ == "__main__":
